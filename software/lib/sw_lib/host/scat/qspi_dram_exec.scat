@@ -1,0 +1,44 @@
+;------------------------------------------------------------------------------
+; qspi_dram_exec.scat -- MegaSoC test layout for code that must run with the
+; QSPI XIP window switched off (CTRL.XIP_ACTIVE=0).
+;
+; Same as default.scat (all code in the QSPI XIP window at 0x0040_0000, RW/ZI,
+; stack and heap in SRAM at 0x0080_0000), plus one extra execution region:
+;
+;   EXEC_DRAM  0x8000_0000  -- every input section named "qspi_dram_code".
+;
+; The region is loaded from flash with the rest of the image and copied to
+; DRAM by __scatterload (boot.s enters the C library through __main, MBT-56).
+; DRAM is used, not SRAM, because the boot page table marks the SRAM 2 MB
+; block execute-never (page_table.s pgtbl2 entry 4, bit 54) and leaves the
+; DRAM 1 GB blocks executable (pgtbl1 entries 2-3).
+;
+; Default build only: in an INC_LPDDR4=yes build the DRAM is not usable until
+; lpddr4_init() has run, which is after __scatterload.
+;
+; The test must clean the copied code to the point of unification and
+; invalidate the I-cache before the first call (caches are on from boot.s).
+;------------------------------------------------------------------------------
+
+ROM 0x00400000
+{
+    EXEC_ROM 0x00400000 0x3F0000
+    {
+        boot.s.v8-a.o (SECURE_ROM_BOOT, +FIRST)
+        *(+RO)
+    }
+    EXEC_DRAM 0x80000000 0x10000
+    {
+        *(qspi_dram_code)
+    }
+    RWZI 0x00800000 0x4000
+    {
+        *(+RW,+ZI)
+    }
+    ARM_LIB_STACK   0x00804000 EMPTY 0x2000
+    {
+    }
+    ARM_LIB_HEAP    0x00806000 EMPTY 0x2000
+    {
+    }
+}
