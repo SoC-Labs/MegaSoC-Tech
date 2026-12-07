@@ -16,5 +16,6 @@ $(SOCLABS_MEGASOC_TECH_DIR)/logical/DRAM/lpddr4/megasoc_async_fifo.sv
 $(SOCLABS_MEGASOC_TECH_DIR)/logical/DRAM/lpddr4/megasoc_axi_async_bridge.sv
 $(SOCLABS_MEGASOC_TECH_DIR)/logical/DRAM/lpddr4/megasoc_ahb_to_apb_async.sv
 $(SOCLABS_MEGASOC_TECH_DIR)/logical/DRAM/lpddr4/megasoc_lpi_qchannel_adapter.sv
+$(SOCLABS_MEGASOC_TECH_DIR)/logical/DRAM/lpddr4/megasoc_dram_reset_quiesce.sv
 
 -f $(LPDDR4_PROJECT_DIR)/flist/lpddr4_rtl.vc
