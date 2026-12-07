@@ -241,6 +241,10 @@ wire rst_apb_ctrl_n_o_from_pss;
 wire rst_dbg_ctrl_n_o_from_pss;
 
 logic sys_reset_req_from_pss;
+// Warm-reset DRAM quiesce handshake (megasoc_reset_ctrl <-> megasoc_dram_reset_quiesce,
+// MEGASOC-DMA350-015). Without INC_LPDDR4 the ack follows the req at once.
+wire  dram_quiesce_req;
+wire  dram_quiesce_ack;
 logic SYS_RESETn_int;
 logic sys_reset_req_sync1, sys_reset_req_sync2;
 logic [1:0] ahb_ctrl_sync, apb_ctrl_sync;
@@ -680,6 +684,87 @@ always @ (posedge DDR_CLK or negedge SYS_RESETn_int)
 
 axi4 #(.DATA_W(64), .ID_W(ID_W), .ADDR_W(33))   LPDDR4_AXI();
 
+// Warm-reset DRAM quiesce (MEGASOC-DMA350-015, 2026-12-01): before the reset
+// controller applies a SW/WDOG/DBG warm reset, block new DRAM_AXI requests,
+// let outstanding ones finish and put the LPDDR4 controller into self-refresh
+// through its two Q-channels (bounded by a timeout). See
+// megasoc_dram_reset_quiesce.sv. DRAM_AXI_Q is DRAM_AXI with AR/AW and new W bursts gated.
+axi4 #(.DATA_W(64), .ID_W(ID_W), .ADDR_W(33))   DRAM_AXI_Q();
+qchannel DRAM_qchan_sys_q();
+qchannel DRAM_qchan_ddrc_q();
+wire dram_quiesce_timeout, dram_quiesce_deny, dram_quiesce_active;
+
+assign DRAM_AXI_Q.AWID    = DRAM_AXI.AWID;
+assign DRAM_AXI_Q.AWADDR  = DRAM_AXI.AWADDR;
+assign DRAM_AXI_Q.AWLEN   = DRAM_AXI.AWLEN;
+assign DRAM_AXI_Q.AWSIZE  = DRAM_AXI.AWSIZE;
+assign DRAM_AXI_Q.AWBURST = DRAM_AXI.AWBURST;
+assign DRAM_AXI_Q.AWLOCK  = DRAM_AXI.AWLOCK;
+assign DRAM_AXI_Q.AWCACHE = DRAM_AXI.AWCACHE;
+assign DRAM_AXI_Q.AWPROT  = DRAM_AXI.AWPROT;
+assign DRAM_AXI_Q.WDATA   = DRAM_AXI.WDATA;
+assign DRAM_AXI_Q.WSTRB   = DRAM_AXI.WSTRB;
+assign DRAM_AXI_Q.WLAST   = DRAM_AXI.WLAST;
+// WVALID/WREADY: gated in u_dram_reset_quiesce (first beat of a new burst)
+assign DRAM_AXI.BID       = DRAM_AXI_Q.BID;
+assign DRAM_AXI.BRESP     = DRAM_AXI_Q.BRESP;
+assign DRAM_AXI.BVALID    = DRAM_AXI_Q.BVALID;
+assign DRAM_AXI_Q.BREADY  = DRAM_AXI.BREADY;
+assign DRAM_AXI_Q.ARID    = DRAM_AXI.ARID;
+assign DRAM_AXI_Q.ARADDR  = DRAM_AXI.ARADDR;
+assign DRAM_AXI_Q.ARLEN   = DRAM_AXI.ARLEN;
+assign DRAM_AXI_Q.ARSIZE  = DRAM_AXI.ARSIZE;
+assign DRAM_AXI_Q.ARBURST = DRAM_AXI.ARBURST;
+assign DRAM_AXI_Q.ARLOCK  = DRAM_AXI.ARLOCK;
+assign DRAM_AXI_Q.ARCACHE = DRAM_AXI.ARCACHE;
+assign DRAM_AXI_Q.ARPROT  = DRAM_AXI.ARPROT;
+assign DRAM_AXI.RID       = DRAM_AXI_Q.RID;
+assign DRAM_AXI.RDATA     = DRAM_AXI_Q.RDATA;
+assign DRAM_AXI.RRESP     = DRAM_AXI_Q.RRESP;
+assign DRAM_AXI.RLAST     = DRAM_AXI_Q.RLAST;
+assign DRAM_AXI.RVALID    = DRAM_AXI_Q.RVALID;
+assign DRAM_AXI_Q.RREADY  = DRAM_AXI.RREADY;
+
+megasoc_dram_reset_quiesce u_dram_reset_quiesce (
+    .clk               (SYS_CLK),
+    .por_resetn        (SYS_RESETn),
+    .quiesce_req       (dram_quiesce_req),
+    .quiesce_ack       (dram_quiesce_ack),
+    .sys_resetn        (SYS_RESETn_int),
+
+    .ppu_sys_qreqn     (DRAM_qchan_sys.qreqn),
+    .ppu_sys_qacceptn  (DRAM_qchan_sys.qacceptn),
+    .ppu_sys_qdeny     (DRAM_qchan_sys.qdeny),
+    .ppu_sys_qactive   (DRAM_qchan_sys.qactive),
+    .ppu_ddrc_qreqn    (DRAM_qchan_ddrc.qreqn),
+    .ppu_ddrc_qacceptn (DRAM_qchan_ddrc.qacceptn),
+    .ppu_ddrc_qdeny    (DRAM_qchan_ddrc.qdeny),
+    .ppu_ddrc_qactive  (DRAM_qchan_ddrc.qactive),
+
+    .dev_sys_qreqn     (DRAM_qchan_sys_q.qreqn),
+    .dev_sys_qacceptn  (DRAM_qchan_sys_q.qacceptn),
+    .dev_sys_qdeny     (DRAM_qchan_sys_q.qdeny),
+    .dev_sys_qactive   (DRAM_qchan_sys_q.qactive),
+    .dev_ddrc_qreqn    (DRAM_qchan_ddrc_q.qreqn),
+    .dev_ddrc_qacceptn (DRAM_qchan_ddrc_q.qacceptn),
+    .dev_ddrc_qdeny    (DRAM_qchan_ddrc_q.qdeny),
+    .dev_ddrc_qactive  (DRAM_qchan_ddrc_q.qactive),
+
+    .s_arvalid (DRAM_AXI.ARVALID),   .s_arready (DRAM_AXI.ARREADY),
+    .m_arvalid (DRAM_AXI_Q.ARVALID), .m_arready (DRAM_AXI_Q.ARREADY),
+    .s_awvalid (DRAM_AXI.AWVALID),   .s_awready (DRAM_AXI.AWREADY),
+    .m_awvalid (DRAM_AXI_Q.AWVALID), .m_awready (DRAM_AXI_Q.AWREADY),
+    .s_wvalid  (DRAM_AXI.WVALID),    .s_wready  (DRAM_AXI.WREADY),
+    .m_wvalid  (DRAM_AXI_Q.WVALID),  .m_wready  (DRAM_AXI_Q.WREADY),
+    .wlast     (DRAM_AXI_Q.WLAST),
+    .rvalid (DRAM_AXI_Q.RVALID), .rready (DRAM_AXI_Q.RREADY), .rlast (DRAM_AXI_Q.RLAST),
+    .bvalid (DRAM_AXI_Q.BVALID), .bready (DRAM_AXI_Q.BREADY),
+
+    .stat_timeout (dram_quiesce_timeout),
+    .stat_deny    (dram_quiesce_deny),
+    .stat_active  (dram_quiesce_active)
+);
+
 megasoc_axi_async_bridge #(
     .DATA_W(64),
     .ID_W(ID_W),
@@ -688,7 +773,7 @@ megasoc_axi_async_bridge #(
     ) u_dram_axi_async_bridge(
     .s_aclk(SYS_CLK),
     .s_aresetn(SYS_RESETn_int),
-    .S(DRAM_AXI),
+    .S(DRAM_AXI_Q),
 
     .m_aclk(DDR_CLK),
     .m_aresetn(DDR_RESETn),
@@ -745,14 +830,14 @@ qchannel  LPDDR4_DDRC_QCHAN();
 megasoc_lpi_qchannel_adapter u_lpddr4_sys_qadapter(
     .clk(DDR_CLK),
     .resetn(DDR_RESETn),
-    .CTRL(DRAM_qchan_sys),
+    .CTRL(DRAM_qchan_sys_q),
     .DEV(LPDDR4_SYS_QCHAN)
 );
 
 megasoc_lpi_qchannel_adapter u_lpddr4_ddrc_qadapter(
     .clk(DDR_CLK),
     .resetn(DDR_RESETn),
-    .CTRL(DRAM_qchan_ddrc),
+    .CTRL(DRAM_qchan_ddrc_q),
     .DEV(LPDDR4_DDRC_QCHAN)
 );
 
@@ -818,6 +903,9 @@ megasoc_dram_wrapper #(.ID_W(8)) u_megasoc_dram_wrapper(
 
     .DRAM_AXI(DRAM_AXI)
 );
+
+// No LPDDR4: nothing to quiesce before a warm reset
+assign dram_quiesce_ack = dram_quiesce_req;
 
 // DRAM power domain without LPDDR4: every request is accepted at once (no
 // device behind it), so the PPU behaves the same in both builds
@@ -935,6 +1023,8 @@ megasoc_peripheral_subsystem u_megasoc_peripheral_subsystem(
     .rst_apb_ctrl_n_o(rst_apb_ctrl_n_o_from_pss),
     .rst_dbg_ctrl_n_o(rst_dbg_ctrl_n_o_from_pss),
     .sys_reset_req_o(sys_reset_req_from_pss),
+    .dram_quiesce_req_o(dram_quiesce_req),
+    .dram_quiesce_ack_i(dram_quiesce_ack),
 
     // ADP - AHB manager
     .ADP_AHB(ADP_AHB),

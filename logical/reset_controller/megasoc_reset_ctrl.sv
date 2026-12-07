@@ -21,6 +21,15 @@ input logic wdog_reset_req_i,
 input logic dbg_reset_req_i,
 input logic lockup_reset_req_i,
 
+// DRAM quiesce handshake (MEGASOC-DMA350-015, 2026-12-01). Before a warm
+// reset is applied, the controller raises dram_quiesce_req_o and waits for
+// dram_quiesce_ack_i: in INC_LPDDR4 builds the DRAM side drains DRAM_AXI and
+// puts the LPDDR4 controller into self-refresh first (megasoc_dram_reset_quiesce,
+// bounded by its own timeout). Builds without LPDDR4 tie the ack to the req.
+// The power-on sequence does not use it (state starts in ASSERT_ALL).
+input  logic dram_quiesce_ack_i,
+output logic dram_quiesce_req_o,
+
 //Reset controller outputs
 output logic rst_ahb_ctrl_n,
 output logic rst_apb_ctrl_n,
@@ -237,7 +246,7 @@ output logic sys_reset_req
     assign global_reset_req = por_release_pulse | (|cause_evt);
 
     logic reset_latch; //latch keeps active till the FSM routine completes
-    typedef enum logic [2:0] {IDLE, ASSERT_ALL, R_AHB, R_APB, DONE} state_t;
+    typedef enum logic [2:0] {IDLE, ASSERT_ALL, R_AHB, R_APB, DONE, QUIESCE} state_t;
     state_t state, next_state;
     logic [2:0] delay_count;
 
@@ -259,13 +268,17 @@ output logic sys_reset_req
         end
     end
 
-    assign sys_reset_req = reset_latch;
+    // The CPU/system reset request follows the FSM so that nothing is reset
+    // while the DRAM is being quiesced (IDLE with the latch just set, QUIESCE).
+    assign sys_reset_req = reset_latch && (state != IDLE) && (state != QUIESCE);
+    assign dram_quiesce_req_o = (state == QUIESCE);
 
     always_comb begin
         next_state = state;
 
         unique case (state)
-            IDLE: if (reset_latch) next_state = ASSERT_ALL;
+            IDLE: if (reset_latch) next_state = QUIESCE;
+            QUIESCE: if (dram_quiesce_ack_i) next_state = ASSERT_ALL;
             ASSERT_ALL: if (delay_count == 3'd3) next_state = R_AHB;
             R_AHB: if (delay_count == 3'd3) next_state = R_APB;
             R_APB: if (delay_count == 3'd3) next_state = DONE;
@@ -308,6 +321,12 @@ output logic sys_reset_req
             end
 
             IDLE: begin
+                rst_ahb_ctrl_n = 1'b1;
+                rst_apb_ctrl_n = 1'b1;
+                rst_dbg_ctrl_n = 1'b1;
+            end
+
+            QUIESCE: begin    // nothing in reset yet while the DRAM is quiesced
                 rst_ahb_ctrl_n = 1'b1;
                 rst_apb_ctrl_n = 1'b1;
                 rst_dbg_ctrl_n = 1'b1;

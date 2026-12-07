@@ -47,6 +47,9 @@ module megasoc_peripheral_subsystem #(
     output wire         rst_apb_ctrl_n_o,
     output wire         rst_dbg_ctrl_n_o,
     output wire         sys_reset_req_o,
+    // DRAM quiesce handshake before a warm reset (megasoc_reset_ctrl, MEGASOC-DMA350-015)
+    output wire         dram_quiesce_req_o,
+    input  wire         dram_quiesce_ack_i,
 
     // ADP AHB bus interface
     ahb.master          ADP_AHB,
@@ -1087,6 +1090,8 @@ megasoc_reset_ctrl #(.ADDR_WIDTH(12)) u_megasoc_reset_ctrl (
     .wdog_reset_req_i (wdog_reset_req),
     .dbg_reset_req_i(DBGRESETREQ),  //from wrapper
     .lockup_reset_req_i(1'b0),         //from wrapper
+    .dram_quiesce_ack_i(dram_quiesce_ack_i),
+    .dram_quiesce_req_o(dram_quiesce_req_o),
 
     .rst_ahb_ctrl_n(rst_ahb_ctrl_n_o),
     .rst_apb_ctrl_n(rst_apb_ctrl_n_o),
