@@ -29,8 +29,8 @@ module ROM_wrapper (
 
 
 wire [19:0]    memaddr;
-wire [64:0]    memd;
-wire [64:0]    memq;
+wire [63:0]    memd;
+wire [63:0]    memq;
 wire           memcen;
 wire [7:0]     memwen;
 
@@ -90,7 +90,7 @@ sie300_axi5_sram_ctrl_1 u_SMC(
     .cfg_gate_resp(cfg_gate_resp),
 
     .memaddr(memaddr),
-    .memd(memd),
+    .memd({1'b0,memd}),
     .memq(memq),
     .memcen(memcen),
     .memwen(memwen)
