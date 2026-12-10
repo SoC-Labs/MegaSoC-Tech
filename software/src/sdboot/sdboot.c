@@ -7,6 +7,10 @@
  *   0:/SHIM.BIN     -> 0x8000_0000  (the EL3 shim, shim_g0.bin, < 64 KB)
  *   0:/MEGASOC.DTB  -> 0x8080_0000  (megasoc-haps-sx.dtb, < 1 MB)
  *   0:/IMAGE        -> 0x8100_0000  (arm64 Image with the initramfs inside, < 64 MB)
+ * v4 (8 December 2026): a second kernel set.  If 0:/IMAGE2 and 0:/MEGASOC2.DTB both exist, load and check them; if
+ * either is missing, does not load or has a bad magic, fall back to MEGASOC.DTB and IMAGE.  SHIM.BIN serves both.
+ * The second set is the kernel with the reset driver for megasoc_reset_ctrl (FPGA build 69); it was written to the
+ * card through the SoC by sdput, and the first set was left as it was.
  * The load map is the one the monitor ROM's UART path uses (linux/README.md), so the shim is entered unchanged
  * with 'x0 = DTB' semantics handled by the shim itself.
  *
@@ -46,6 +50,14 @@
 #define DTB_MAX     (1024u * 1024u)
 #define IMAGE_MAX   (64u * 1024u * 1024u)
 #define CNT_HZ      20000000u
+/* The second kernel set. -DSDBOOT_SET2_ABSENT_TEST=1 names two files that do not exist: the test of the fallback. */
+#if defined(SDBOOT_SET2_ABSENT_TEST) && SDBOOT_SET2_ABSENT_TEST
+#define SET2_DTB    "NOSUCH2.DTB"
+#define SET2_IMAGE  "NOSUCH2"
+#else
+#define SET2_DTB    "MEGASOC2.DTB"
+#define SET2_IMAGE  "IMAGE2"
+#endif
 #ifndef SDBOOT_CACHE_STAGE
 #define SDBOOT_CACHE_STAGE 1
 #endif
@@ -168,10 +180,22 @@ static int load_file(const char *name, uintptr_t dst, uint32_t max, uint32_t *le
     return 0;
 }
 
+static int magics_ok(void) {
+    const volatile uint8_t *dtb = (const volatile uint8_t *)DTB_ADDR;
+    const volatile uint8_t *img = (const volatile uint8_t *)IMAGE_ADDR;
+    if (dtb[0] != 0xd0 || dtb[1] != 0x0d || dtb[2] != 0xfe || dtb[3] != 0xed) {
+        printf("sdboot: ERROR DTB magic %02x%02x%02x%02x (byte order?)\n", dtb[0], dtb[1], dtb[2], dtb[3]); return 0;
+    }
+    if (img[0x38] != 'A' || img[0x39] != 'R' || img[0x3a] != 'M' || img[0x3b] != 0x64) {
+        printf("sdboot: ERROR Image magic %02x%02x%02x%02x at +0x38\n", img[0x38], img[0x39], img[0x3a], img[0x3b]); return 0;
+    }
+    return 1;
+}
+
 int main(void) {
     uint32_t shim_len = 0, dtb_len = 0, image_len = 0;
     UartStdOutInit();
-    printf("\nsdboot v3: MegaSoC SD-card Linux loader (23 Nov 2026, CPU caches on, cache stage %d)\n", SDBOOT_CACHE_STAGE);
+    printf("\nsdboot v4: MegaSoC SD-card Linux loader (8 Dec 2026, CPU caches on, cache stage %d, second kernel set)\n", SDBOOT_CACHE_STAGE);
 #if SDBOOT_CACHE_STAGE == 1
     cpu_caches_on();
 #else
@@ -189,19 +213,29 @@ int main(void) {
 #endif
 
     if (load_file("SHIM.BIN", SHIM_ADDR, SHIM_MAX, &shim_len)) TEST_FAIL();
-    if (load_file("MEGASOC.DTB", DTB_ADDR, DTB_MAX, &dtb_len)) TEST_FAIL();
-    if (load_file("IMAGE", IMAGE_ADDR, IMAGE_MAX, &image_len)) TEST_FAIL();
-    uint32_t image_sum = g_sum;
-
-    const volatile uint8_t *dtb = (const volatile uint8_t *)DTB_ADDR;
-    const volatile uint8_t *img = (const volatile uint8_t *)IMAGE_ADDR;
-    if (dtb[0] != 0xd0 || dtb[1] != 0x0d || dtb[2] != 0xfe || dtb[3] != 0xed) {
-        printf("sdboot: ERROR DTB magic %02x%02x%02x%02x (byte order?)\n", dtb[0], dtb[1], dtb[2], dtb[3]); TEST_FAIL();
+    uint32_t image_sum = 0;
+    int set = 0;
+    {   /* the second set, if it is complete */
+        FILINFO fi;
+        if (f_stat(SET2_IMAGE, &fi) == FR_OK && f_stat(SET2_DTB, &fi) == FR_OK) {
+            printf("sdboot: second set found (" SET2_DTB ", " SET2_IMAGE ")\n");
+            if (load_file(SET2_DTB, DTB_ADDR, DTB_MAX, &dtb_len) == 0 && load_file(SET2_IMAGE, IMAGE_ADDR, IMAGE_MAX, &image_len) == 0) {
+                image_sum = g_sum;
+                if (magics_ok()) set = 2;
+            }
+            if (set != 2) printf("sdboot: second set not usable, falling back to MEGASOC.DTB and IMAGE\n");
+        } else {
+            printf("sdboot: no second set (" SET2_DTB ", " SET2_IMAGE "), using MEGASOC.DTB and IMAGE\n");
+        }
     }
-    if (img[0x38] != 'A' || img[0x39] != 'R' || img[0x3a] != 'M' || img[0x3b] != 0x64) {
-        printf("sdboot: ERROR Image magic %02x%02x%02x%02x at +0x38\n", img[0x38], img[0x39], img[0x3a], img[0x3b]); TEST_FAIL();
+    if (set == 0) {
+        if (load_file("MEGASOC.DTB", DTB_ADDR, DTB_MAX, &dtb_len)) TEST_FAIL();
+        if (load_file("IMAGE", IMAGE_ADDR, IMAGE_MAX, &image_len)) TEST_FAIL();
+        image_sum = g_sum;
+        if (!magics_ok()) TEST_FAIL();
+        set = 1;
     }
-    printf("sdboot: DTB and Image magics OK\n");
+    printf("sdboot: DTB and Image magics OK, kernel set %d\n", set);
 
     dcache_clean_inval(SHIM_ADDR, shim_len);
     dcache_clean_inval(DTB_ADDR, dtb_len);
