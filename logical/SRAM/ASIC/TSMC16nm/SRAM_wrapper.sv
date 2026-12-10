@@ -101,7 +101,7 @@ sie300_axi5_sram_ctrl_1 u_SMC(
     .cfg_gate_resp(cfg_gate_resp),
 
     .memaddr(memaddr),
-    .memd(memd),
+    .memd({1'b0,memd}),
     .memq(memq),
     .memcen(memcen),
     .memwen(memwen)
@@ -118,7 +118,7 @@ assign wena_i= {{8{memwen[7]}},
 assign gwen_i= &memwen;
 
 genvar i;
-generate for(i=0; i<N_MEMS-1; i=i+1) begin: g_srams
+generate for(i=0; i<N_MEMS; i=i+1) begin: g_srams
     TS1N16FFCLLULVTA4096X64M8SWSHO u_sram_64b_16k (
         .Q(q_i[i]),
         .CLK(ACLK),
