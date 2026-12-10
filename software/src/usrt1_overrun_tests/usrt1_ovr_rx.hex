@@ -1,0 +1,15 @@
+# usrt1_overrun_tests: USRT1 RX bytes driven on EXTIO ch1 inbound by
+# megasoc_usrt_rx_stim with +USRT1_RX_TRIGGER=A5 +USRT1_RX_BURST=1: one byte per
+# 0xA5 the test writes on USRT1 TX. Credits add up, so k back-to-back 0xA5
+# writes release k bytes back to back (the RX bursts of MEGASOC-USRT-020).
+# Must match the phase table in usrt1_overrun_tests.c. Never A5 or C3.
+31
+32
+41
+42
+43
+51
+61
+62
+71
+7A
