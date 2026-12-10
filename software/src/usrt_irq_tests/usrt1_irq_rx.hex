@@ -1,0 +1,11 @@
+# usrt_irq_tests: USRT1 RX bytes driven on EXTIO ch1 inbound by
+# megasoc_usrt_rx_stim with +USRT1_RX_TRIGGER=A5 +USRT1_RX_BURST=1: one byte per
+# 0xA5 the test writes on USRT1 TX (2 back-to-back 0xA5 = 2-byte burst).
+# Order = phase order in usrt_irq_tests.c (k_rx[]). Never A5 or C3.
+82
+84
+48
+92
+94
+49
+95
