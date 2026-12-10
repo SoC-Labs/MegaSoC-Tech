@@ -1202,6 +1202,7 @@ assign SD_O_1P8V = sd_1p8v;
 
 `define SDIO_AXI
 sdio #(
+    .LGFIFO(7),
     .OPT_DMA(1'b1),
     .ADDRESS_WIDTH(44),
     .DMA_DW(64),
