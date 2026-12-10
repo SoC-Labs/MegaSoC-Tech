@@ -171,7 +171,11 @@ int c_print(const char * fmt, ...) {
    }
 
   va_start(args,fmt);
-  tmp = vsprintf(buffer, fmt, args);
+  // vsnprintf, not vsprintf: a formatted line longer than the buffer used to
+  // run past it and overwrite the stack (return address), so the test died
+  // with an abort (2026-11-19 nightly, rtc_rtclr_propagation_tests). Now the
+  // line is cut at 159 characters and marked, and the program carries on.
+  tmp = vsnprintf(buffer, sizeof(buffer), fmt, args);
   va_end(args);
 
   count = 0;
@@ -179,6 +183,7 @@ int c_print(const char * fmt, ...) {
     UartPutc((unsigned int)buffer[count]);
     count++;
   } while(count<160 && buffer[count]!='\0');
+  if (tmp >= (int)sizeof(buffer)) c_print_str(" [line truncated]\n");
 
   return tmp;
 }  
