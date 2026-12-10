@@ -45,66 +45,6 @@ static int test_uart_addr_rw (void)
 
     return errors;
  }
- static int test_uart_reset_values(void)
-{
-    int errors = 0;
-
-    printf("Test: UART reset via SWRESET\n");
-
-    // 1) Program UART registers
-    CMSDK_UART0->CTRL = CMSDK_UART_CTRL_RXEN_Msk | CMSDK_UART_CTRL_TXEN_Msk;
-    CMSDK_UART0->BAUDDIV = 0x123;
-    CMSDK_UART0->INTCLEAR = 0xFF;
-    printf("  UART programmed\n");
-
-    // 2) Trigger SWRESET
-    //MEGASOC_RESETCTRL->RESET_REQ = RESET_REQ_SWRESET_Msk;
-    system_sw_reset();
-
-    // 3) DEAD ZONE: do NOT touch APB/UART immediately after SWRESET
-    //    (APB fabric/peripherals may still be held in reset briefly)
-    for (volatile uint32_t i = 0; i < 500000; i++) { }
-
-    // 4) Now it should be safe to access resetctrl STATUS again
-    //    (bounded poll to avoid hangs)
-    int latched = 0;
-    for (volatile uint32_t i = 0; i < 500000; i++) {
-        if (MEGASOC_RESETCTRL->RESET_STATUS & RESET_STATUS_SWRESET_Msk) {
-            latched = 1;
-            break;
-        }
-    }
-
-    if (!latched) {
-        printf("  WARNING: SWRESET cause not observed (may be cleared or not latched in this flow)\n");
-        // do not hard-fail; continue to check UART reset behavior
-    } else {
-        printf("  SWRESET cause latched\n");
-        MEGASOC_RESETCTRL->RESET_STATUS = RESET_STATUS_SWRESET_Msk; // clear it
-    }
-
-    // 5) Another settle delay before touching UART
-    for (volatile uint32_t i = 0; i < 500000; i++) { }
-
-    // 6) Re-init UART (this itself touches UART regs)
-    UartStdOutInit();
-    printf("  UART re-init OK\n");
-
-    // 7) Now check reset values
-    uint32_t ctrl = CMSDK_UART0->CTRL;
-    uint32_t baud = CMSDK_UART0->BAUDDIV;
-    uint32_t ist  = CMSDK_UART0->INTSTATUS;
-
-    printf("  After SWRESET: CTRL=0x%08x BAUDDIV=0x%08x INTSTATUS=0x%08x\n",
-           (unsigned)ctrl, (unsigned)baud, (unsigned)ist);
-
-    if (ctrl != 0x00000000) { printf("  ERROR: CTRL not reset\n"); errors++; }
-    if (baud != 0x00000000) { printf("  ERROR: BAUDDIV not reset\n"); errors++; }
-    if (ist  != 0x00000000) { printf("  ERROR: INTSTATUS not reset\n"); errors++; }
-
-    return errors;
-}
-
 /*
  //Reset test
  static int test_uart_reset_values(void){
@@ -401,24 +341,99 @@ static int test_uart_addr_rw (void)
     return errors;
  }
 
+ /* The software reset part. A software reset restarts the CPU and the program starts again from main(), so the
+    part is done in two passes, as in reset_controller_tests:
+      pass 1 (no SWRESET cause at entry): every other part runs first. Then marks are written into UART0 and the
+              reset is requested. Nothing of this pass runs after the request.
+      pass 2 (SWRESET cause at entry): UART0 as it was at entry is checked, and the mark must be gone.
+    Boot code that prints before it starts this image sets UART0 up again (UartStdOutInit() writes CTRL and
+    BAUDDIV), so the reset values themselves are only seen when the image starts at the reset vector. */
+ #define UART_MARK_BAUDDIV 0x123u
+
+#ifndef SKIP_SWRESET_TEST
+ static int test_uart_reset_request(void)
+ {
+    printf("Test: UART reset via SWRESET\n");
+    printf("  Marks written, reset requested; the test goes on after the restart\n");
+    console_drain();
+
+    // 1) Marks in the UART registers
+    CMSDK_UART0->CTRL = CMSDK_UART_CTRL_RXEN_Msk | CMSDK_UART_CTRL_TXEN_Msk;
+    CMSDK_UART0->BAUDDIV = UART_MARK_BAUDDIV;
+    CMSDK_UART0->INTCLEAR = 0xFF;
+
+    // 2) Request the reset. The CPU restarts; the wait is bounded so that a system without a working reset
+    //    controller fails here instead of hanging.
+    MEGASOC_RESETCTRL->RESET_REQ = RESET_REQ_SWRESET_Msk;
+    for (volatile uint32_t i = 0; i < 500000; i++) { }
+
+    // 3) Still running: there was no reset. Console back, then report.
+    UartStdOutInit();
+    printf("  ERROR: execution continued after the SWRESET request\n");
+    return 1;
+ }
+#endif
+
+ static int test_uart_reset_after(uint32_t ctrl, uint32_t baud, uint32_t ist)
+ {
+    int errors = 0;
+    printf("Test: UART reset via SWRESET, second pass after the restart\n");
+    printf("  SWRESET cause latched\n");
+    printf("  UART0 at entry: CTRL=0x%08x BAUDDIV=0x%08x INTSTATUS=0x%08x\n",
+           (unsigned)ctrl, (unsigned)baud, (unsigned)ist);
+
+    if (baud == UART_MARK_BAUDDIV) { printf("  ERROR: BAUDDIV still holds the mark written before the reset\n"); errors++; }
+    if (ist  != 0x00000000)        { printf("  ERROR: INTSTATUS not reset\n"); errors++; }
+    if (ctrl == 0x00000000 && baud == 0x00000000) {
+        printf("  UART0 holds its reset values\n");
+    } else if (baud != UART_MARK_BAUDDIV) {
+        printf("  UART0 was set up again by the boot code before this image started; the mark is gone\n");
+    }
+
+    // Clear the cause, so that the next start is a full run again
+    MEGASOC_RESETCTRL->RESET_STATUS = RESET_STATUS_SWRESET_Msk;
+    int cleared = 0;
+    for (volatile uint32_t i = 0; i < 500000; i++) {
+        if ((MEGASOC_RESETCTRL->RESET_STATUS & RESET_STATUS_SWRESET_Msk) == 0) { cleared = 1; break; }
+    }
+    if (!cleared) { printf("  ERROR: SWRESET cause did not clear\n"); errors++; }
+
+    return errors;
+ }
+
  int main(void){
     int errors = 0;
+    int second_pass = 0;
+    // Before the console is set up: UART0 as the reset or the boot code left it, and the reset cause
+    uint32_t entry_ctrl = CMSDK_UART0->CTRL;
+    uint32_t entry_baud = CMSDK_UART0->BAUDDIV;
+    uint32_t entry_ist  = CMSDK_UART0->INTSTATUS;
+#ifndef SKIP_SWRESET_TEST
+    second_pass = (MEGASOC_RESETCTRL->RESET_STATUS & RESET_STATUS_SWRESET_Msk) != 0;
+#endif
     MEGASOC_RESETCTRL->RESET_STATUS = 0X10;
     UartStdOutInit();
     printf("MegaSoC CMSDK UART Integration test\n");
 
-    errors += test_uart_addr_rw();
-    //errors += test_uart_baud_ticks();
-    errors += test_uart_loopback_both_directions();
+    if (second_pass) {
+        // The other parts ran before the reset, without an issue
+        errors += test_uart_reset_after(entry_ctrl, entry_baud, entry_ist);
+    } else {
+        errors += test_uart_addr_rw();
+        //errors += test_uart_baud_ticks();
+        errors += test_uart_loopback_both_directions();
+        errors += test_uart_rx_overrun();
+        errors += test_uart_tx_overrun();
 #ifdef SKIP_SWRESET_TEST
-    // For builds whose RTL has no megasoc_reset_ctrl (e.g. the HAPS-SX FPGA snapshot, APB slot 11 unconnected):
-    // system_sw_reset() would spin for ever waiting for a reset that never comes. APP_TESTDEFINES=-DSKIP_SWRESET_TEST
-    printf("Test: UART reset via SWRESET - skipped (no reset controller in FPGA build)\n");
+        // For builds whose RTL has no megasoc_reset_ctrl (e.g. HAPS-SX FPGA builds up to 68, APB slot 11
+        // unconnected): the request would do nothing and the part would fail. APP_TESTDEFINES=-DSKIP_SWRESET_TEST
+        printf("Test: UART reset via SWRESET - skipped (no reset controller in FPGA build)\n");
 #else
-    errors += test_uart_reset_values();   //system soft reset yet to be implemented.
+        // Last, and only after a clean run: the count of issues does not survive the reset
+        if (errors == 0) errors += test_uart_reset_request();
+        else printf("Test: UART reset via SWRESET - not run, %d issues before it\n", errors);
 #endif
-    errors += test_uart_rx_overrun();
-    errors += test_uart_tx_overrun();
+    }
 
     printf("Total integration issues in UART is %d\n", errors);
 
