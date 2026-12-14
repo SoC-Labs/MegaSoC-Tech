@@ -90,7 +90,7 @@ sie300_axi5_sram_ctrl_1 u_SMC(
     .cfg_gate_resp(cfg_gate_resp),
 
     .memaddr(memaddr),
-    .memd({1'b0,memd}),
+    .memd(memd),
     .memq(memq),
     .memcen(memcen),
     .memwen(memwen)
