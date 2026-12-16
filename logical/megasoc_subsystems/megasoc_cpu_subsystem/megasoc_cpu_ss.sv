@@ -64,16 +64,25 @@ module megasoc_cpu_ss #(
   // GIC AXI interface signals
   axi4.subordinate                  GIC_AXI,
 
-  input  wire [NUM_SPIS-1:0]        IRQs
+  input  wire [NUM_SPIS-1:0]        IRQs,
+
+  // Debugger warm-reset request (CRP-010): OR of the cores' DBGRSTREQ,
+  // raised when a debugger writes EDPRCR.CWRR. Goes to the reset
+  // controller's dbg_reset_req_i, which synchronises and edge-detects it.
+  output wire                       DBG_RESET_REQ
 
 );
 
   localparam NUM_CPUS    = 1;
   localparam NUM_EXP_SHD_INT = 64;
 
+  // CRP-010 debug reset request/acknowledge
+  wire [(NUM_CPUS-1):0] dbg_rstreq_core;   // Cortex-A53 DBGRSTREQ, per core
   // Cortex-A53 STANDBYWFI, per core. Not used by the design; named so the
   // bench can see when the core is in WFI (MEGASOC-GPIO-008 wake check).
   wire [(NUM_CPUS-1):0] cpu_standbywfi;
+  wire                  dap_cdbgrstreq;    // DAP debug reset request
+  logic [1:0]           dap_cdbgrstreq_sync;
 
   wire [(NUM_CPUS-1):0] cfg_cfgend;
   wire [(NUM_CPUS-1):0] cfg_aa64naa32;
@@ -314,7 +323,7 @@ module megasoc_cpu_ss #(
        .NIDEN                       ({NUM_CPUS{1'b1}}),
        .SPIDEN                      ({NUM_CPUS{1'b1}}),
        .SPNIDEN                     ({NUM_CPUS{1'b1}}),
-       .DBGRSTREQ                   (),
+       .DBGRSTREQ                   (dbg_rstreq_core),
        .DBGNOPWRDWN                 (),
        .DBGPWRDUP                   ({NUM_CPUS{1'b1}}),
        .DBGPWRUPREQ                 (),
@@ -385,10 +394,10 @@ DAPLITE u_daplite(
 
   .CDBGPWRUPACK(1'b1),   // Debug Power Domain power-up acknowledge
   .CSYSPWRUPACK(1'b1),   // System Power Domain power-up acknowledge
-  .CDBGRSTACK(1'b1),     // Debug reset acknowledge from reset controller
+  .CDBGRSTACK(dap_cdbgrstreq_sync[1]),  // 4-phase handshake: ACK follows the synchronised REQ (CRP-010)
   .CDBGPWRUPREQ(),   // Debug Power Domain power-up request
   .CSYSPWRUPREQ(),   // System Power Domain power-up request
-  .CDBGRSTREQ(),     // Debug reset request to reset controller
+  .CDBGRSTREQ(dap_cdbgrstreq),  // Debug reset request; acknowledged only, see the end of this module
 
 // Power Domain controls
   
@@ -527,6 +536,30 @@ GIC400 #(
   .nIRQOUT(nIRQOUT),
   .nFIQOUT(nFIQOUT)
 );
+
+// ---------------------------------------------------------------------------
+// Debug reset request/acknowledge (CRP-010, 2026-11-16)
+//
+// Cortex-A53 DBGRSTREQ is the core's warm-reset request (a debugger writes
+// EDPRCR.CWRR). It leaves this module as DBG_RESET_REQ and reaches the reset
+// controller's dbg_reset_req_i, which runs the normal reset sequence and
+// sets RESET_STATUS.DBG. The core is warm-reset by that sequence, which
+// clears the request; the controller edge-detects it, so a held request
+// gives one reset only.
+//
+// DAP CDBGRSTREQ asks for a reset of the debug logic only, not the system.
+// This SoC has no separate debug reset domain, so the request does not reset
+// anything. It is acknowledged so the debugger's 4-phase handshake completes:
+// CDBGRSTACK is CDBGRSTREQ through a 2FF synchroniser on CPU_CLK, so ACK
+// rises after REQ rises and falls after REQ falls. Before this change ACK was
+// tied 1, which is already high before any request (a protocol violation).
+// ---------------------------------------------------------------------------
+assign DBG_RESET_REQ = |dbg_rstreq_core;
+
+always_ff @(posedge CPU_CLK or negedge RESETn) begin
+  if (!RESETn) dap_cdbgrstreq_sync <= 2'b00;
+  else         dap_cdbgrstreq_sync <= {dap_cdbgrstreq_sync[0], dap_cdbgrstreq};
+end
 
 
 endmodule
