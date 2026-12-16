@@ -239,6 +239,7 @@ wire SYS_PRESETn;
 wire rst_ahb_ctrl_n_o_from_pss;
 wire rst_apb_ctrl_n_o_from_pss;
 wire rst_dbg_ctrl_n_o_from_pss;
+wire dbg_reset_req_cpu;   // CRP-010: Cortex-A53 DBGRSTREQ (warm-reset request) to the reset controller
 
 logic sys_reset_req_from_pss;
 // Warm-reset DRAM quiesce handshake (megasoc_reset_ctrl <-> megasoc_dram_reset_quiesce,
@@ -655,7 +656,8 @@ megasoc_cpu_ss #(
     .SWDOEN(SWDOEN),
 
     // Interrupts from System
-    .IRQs(CPU_IRQS)
+    .IRQs(CPU_IRQS),
+    .DBG_RESET_REQ(dbg_reset_req_cpu)
 );
 
 
@@ -1017,7 +1019,7 @@ megasoc_peripheral_subsystem u_megasoc_peripheral_subsystem(
 
     .FCLK(SYS_CLK),      //Make sure SYS_CLK is not gated
     .PORESETn(SYS_RESETn),  //here SYS_RESETn is PORESETn
-    .DBGRESETREQ(1'b0),
+    .DBGRESETREQ(dbg_reset_req_cpu),   // CRP-010, was tied 1'b0
 
     .rst_ahb_ctrl_n_o(rst_ahb_ctrl_n_o_from_pss),
     .rst_apb_ctrl_n_o(rst_apb_ctrl_n_o_from_pss),
